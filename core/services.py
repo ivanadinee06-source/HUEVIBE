@@ -1,4 +1,4 @@
-
+import uuid
 import hashlib
 import secrets
 
@@ -221,3 +221,170 @@ class ProductService:
             "price",
             reverse
         )
+
+
+class CartService:
+
+    def __init__(self, data_dir=None):
+        self.storage = StorageManager(data_dir=data_dir)
+
+    def get_cart(self, buyer_id):
+        carts = self.storage.read_all("carts.csv")
+        products = self.storage.read_all("products.csv")
+
+        result = []
+
+        for cart in carts:
+            if cart["buyer_id"] != buyer_id:
+                continue
+
+            for product in products:
+                if product["product_id"] == cart["product_id"]:
+                    item = cart.copy()
+                    item["product_name"] = product["product_name"]
+                    item["price"] = int(product["price"])
+                    item["subtotal"] = (
+                        int(product["price"]) * int(cart["quantity"])
+                    )
+
+                    result.append(item)
+                    break
+
+        return result
+
+    def add_to_cart(self, buyer_id, product_id, quantity=1):
+        if not isinstance(quantity, int) or quantity <= 0:
+            raise ValidationError(
+                "Jumlah produk harus lebih dari nol."
+            )
+
+        products = self.storage.read_all("products.csv")
+
+        product = None
+
+        for item in products:
+            if item["product_id"] == product_id:
+                product = item
+                break
+
+        if product is None:
+            raise ValidationError("Produk tidak ditemukan.")
+
+        if product["status"] != "Available":
+            raise ValidationError("Produk tidak tersedia.")
+
+        if quantity > int(product["stock"]):
+            raise ValidationError("Stok produk tidak mencukupi.")
+
+        carts = self.storage.read_all("carts.csv")
+
+        for cart in carts:
+            if (
+                cart["buyer_id"] == buyer_id
+                and cart["product_id"] == product_id
+            ):
+                new_quantity = int(cart["quantity"]) + quantity
+
+                if new_quantity > int(product["stock"]):
+                    raise ValidationError(
+                        "Jumlah produk melebihi stok tersedia."
+                    )
+
+                return self.storage.update(
+                    "carts.csv",
+                    "cart_id",
+                    cart["cart_id"],
+                    {"quantity": new_quantity}
+                )
+
+        cart_id = "CRT" + uuid.uuid4().hex[:8].upper()
+
+        self.storage.append(
+            "carts.csv",
+            {
+                "cart_id": cart_id,
+                "buyer_id": buyer_id,
+                "product_id": product_id,
+                "quantity": quantity
+            }
+        )
+
+        return True
+
+    def update_quantity(self, buyer_id, cart_id, quantity):
+        if not isinstance(quantity, int) or quantity <= 0:
+            raise ValidationError(
+                "Jumlah produk harus lebih dari nol."
+            )
+
+        carts = self.storage.read_all("carts.csv")
+        products = self.storage.read_all("products.csv")
+
+        cart = None
+
+        for item in carts:
+            if (
+                item["cart_id"] == cart_id
+                and item["buyer_id"] == buyer_id
+            ):
+                cart = item
+                break
+
+        if cart is None:
+            return False
+
+        product = None
+
+        for item in products:
+            if item["product_id"] == cart["product_id"]:
+                product = item
+                break
+
+        if product is None:
+            raise ValidationError("Produk tidak ditemukan.")
+
+        if product["status"] != "Available":
+            raise ValidationError("Produk tidak tersedia.")
+
+        if quantity > int(product["stock"]):
+            raise ValidationError("Stok produk tidak mencukupi.")
+
+        return self.storage.update(
+            "carts.csv",
+            "cart_id",
+            cart_id,
+            {"quantity": quantity}
+        )
+
+    def remove_from_cart(self, buyer_id, cart_id):
+        carts = self.storage.read_all("carts.csv")
+
+        for cart in carts:
+            if (
+                cart["cart_id"] == cart_id
+                and cart["buyer_id"] == buyer_id
+            ):
+                return self.storage.delete(
+                    "carts.csv",
+                    "cart_id",
+                    cart_id
+                )
+
+        return False
+
+    def clear_cart(self, buyer_id):
+        carts = self.storage.read_all("carts.csv")
+        deleted_count = 0
+
+        for cart in carts:
+            if cart["buyer_id"] == buyer_id:
+                deleted = self.storage.delete(
+                    "carts.csv",
+                    "cart_id",
+                    cart["cart_id"]
+                )
+
+                if deleted:
+                    deleted_count += 1
+
+        return deleted_count
