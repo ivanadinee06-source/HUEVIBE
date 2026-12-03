@@ -3,10 +3,10 @@ import hashlib
 import secrets
 
 from core.storage import StorageManager
-from core.models import User, Product
+from core.models import User, Product, Transaction
 from core.validation import DataValidator, ValidationError
 from core.algorithms import SearchSortEngine
-
+from datetime import datetime
 
 class UserService:
 
@@ -388,3 +388,179 @@ class CartService:
                     deleted_count += 1
 
         return deleted_count
+
+class TransactionService:
+
+    def __init__(self, data_dir=None):
+        self.storage = StorageManager(data_dir=data_dir)
+
+    def checkout(self, buyer_id, shipping_address):
+        if not buyer_id or not shipping_address.strip():
+            raise ValidationError(
+                "ID pembeli dan alamat pengiriman harus diisi."
+            )
+
+        carts = self.storage.read_all("carts.csv")
+        products = self.storage.read_all("products.csv")
+
+        buyer_carts = [
+            cart for cart in carts
+            if cart["buyer_id"] == buyer_id
+        ]
+
+        if not buyer_carts:
+            raise ValidationError("Keranjang masih kosong.")
+
+        product_map = {
+            product["product_id"]: product
+            for product in products
+        }
+
+        seller_orders = {}
+        required_quantities = {}
+
+        for cart in buyer_carts:
+            product = product_map.get(cart["product_id"])
+
+            if product is None:
+                raise ValidationError("Produk tidak ditemukan.")
+
+            if product["status"] != "Available":
+                raise ValidationError(
+                    f"Produk {product['product_name']} tidak tersedia."
+                )
+
+            quantity = int(cart["quantity"])
+            stock = int(product["stock"])
+
+            required_quantities[product["product_id"]] = (
+                required_quantities.get(product["product_id"], 0)
+                + quantity
+            )
+
+            seller_id = product["seller_id"]
+
+            if seller_id not in seller_orders:
+                seller_orders[seller_id] = []
+
+            seller_orders[seller_id].append({
+                "product": product,
+                "quantity": quantity
+            })
+
+        for product_id, quantity in required_quantities.items():
+            product = product_map[product_id]
+
+            if quantity > int(product["stock"]):
+                raise ValidationError(
+                    f"Stok {product['product_name']} tidak mencukupi."
+                )
+
+        checkout_id = "CHK" + uuid.uuid4().hex[:8].upper()
+        order_date = datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+
+        transaction_ids = []
+        checkout_total = 0
+
+        for seller_id, items in seller_orders.items():
+            transaction_id = "TRX" + uuid.uuid4().hex[:8].upper()
+            total_amount = sum(
+                item["quantity"] * int(item["product"]["price"])
+                for item in items
+            )
+
+            transaction = Transaction(
+                transaction_id=transaction_id,
+                checkout_id=checkout_id,
+                buyer_id=buyer_id,
+                seller_id=seller_id,
+                order_date=order_date,
+                total_amount=total_amount,
+                shipping_address=shipping_address,
+                order_status="Menunggu Konfirmasi"
+            )
+
+            DataValidator.validate_transaction(transaction)
+
+            self.storage.append(
+                "transactions.csv",
+                transaction.to_dict()
+            )
+
+            for item in items:
+                product = item["product"]
+                quantity = item["quantity"]
+                price = int(product["price"])
+                subtotal = price * quantity
+
+                self.storage.append(
+                    "transaction_details.csv",
+                    {
+                        "detail_id": (
+                            "DTL" + uuid.uuid4().hex[:8].upper()
+                        ),
+                        "transaction_id": transaction_id,
+                        "product_id": product["product_id"],
+                        "product_name": product["product_name"],
+                        "quantity": quantity,
+                        "price": price,
+                        "subtotal": subtotal
+                    }
+                )
+
+                remaining_stock = (
+                    int(product["stock"]) - quantity
+                )
+
+                new_status = (
+                    "Sold" if remaining_stock == 0
+                    else product["status"]
+                )
+
+                self.storage.update(
+                    "products.csv",
+                    "product_id",
+                    product["product_id"],
+                    {
+                        "stock": remaining_stock,
+                        "status": new_status
+                    }
+                )
+
+            transaction_ids.append(transaction_id)
+            checkout_total += total_amount
+
+        for cart in buyer_carts:
+            self.storage.delete(
+                "carts.csv",
+                "cart_id",
+                cart["cart_id"]
+            )
+
+        return {
+            "checkout_id": checkout_id,
+            "transaction_ids": transaction_ids,
+            "total_amount": checkout_total
+        }
+
+    def get_transactions(self, buyer_id):
+        transactions = self.storage.read_all(
+            "transactions.csv"
+        )
+
+        return [
+            transaction for transaction in transactions
+            if transaction["buyer_id"] == buyer_id
+        ]
+
+    def get_transaction_details(self, transaction_id):
+        details = self.storage.read_all(
+            "transaction_details.csv"
+        )
+
+        return [
+            detail for detail in details
+            if detail["transaction_id"] == transaction_id
+        ]
