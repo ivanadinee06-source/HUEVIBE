@@ -564,3 +564,86 @@ class TransactionService:
             detail for detail in details
             if detail["transaction_id"] == transaction_id
         ]
+
+    
+class PaymentService:
+
+    PAYMENT_METHODS = [
+        "Bank Transfer",
+        "E-Wallet",
+        "QRIS"
+    ]
+
+    PAYMENT_STATUSES = [
+        "Menunggu Pembayaran",
+        "Berhasil",
+        "Gagal"
+    ]
+
+    def __init__(self, data_dir=None):
+        self.storage = StorageManager(data_dir=data_dir)
+
+    def create_payment(self, checkout_id, payment_method, amount):
+        if not checkout_id:
+            raise ValidationError("Checkout ID harus diisi.")
+
+        if payment_method not in self.PAYMENT_METHODS:
+            raise ValidationError("Metode pembayaran tidak valid.")
+
+        if int(amount) <= 0:
+            raise ValidationError("Jumlah pembayaran harus lebih dari nol.")
+
+        payments = self.storage.read_all("payments.csv")
+
+        existing_payment = [
+            payment for payment in payments
+            if payment["checkout_id"] == checkout_id
+        ]
+
+        if existing_payment:
+            raise ValidationError(
+                "Pembayaran untuk checkout ini sudah dibuat."
+            )
+
+        payment_id = "PAY" + uuid.uuid4().hex[:8].upper()
+
+        payment = {
+            "payment_id": payment_id,
+            "checkout_id": checkout_id,
+            "payment_method": payment_method,
+            "payment_date": datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            "amount": int(amount),
+            "payment_status": "Menunggu Pembayaran"
+        }
+
+        self.storage.append("payments.csv", payment)
+
+        return payment
+
+    def get_payment(self, checkout_id):
+        payments = self.storage.read_all("payments.csv")
+
+        for payment in payments:
+            if payment["checkout_id"] == checkout_id:
+                return payment
+
+        return None
+
+    def update_payment_status(self, checkout_id, status):
+        if status not in self.PAYMENT_STATUSES:
+            raise ValidationError("Status pembayaran tidak valid.")
+
+        payments = self.storage.read_all("payments.csv")
+
+        for payment in payments:
+            if payment["checkout_id"] == checkout_id:
+                return self.storage.update(
+                    "payments.csv",
+                    "checkout_id",
+                    checkout_id,
+                    {"payment_status": status}
+                )
+
+        raise ValidationError("Data pembayaran tidak ditemukan.")
